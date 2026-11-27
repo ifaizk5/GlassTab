@@ -4,7 +4,10 @@
 /// While the site loads, WebView2 keeps this page on screen until the site's
 /// first paint, so the loading state lasts exactly as long as the user waits.
 /// After `SLOW_AFTER_MS` it offers a retry instead of spinning forever.
-pub fn loading(site: &str, url: &str) -> String {
+///
+/// Once painted it asks the app to open the site, quoting `load_id`; the app ignores
+/// requests from loading pages that a newer load has already replaced.
+pub fn loading(site: &str, load_id: u64) -> String {
     const SLOW_AFTER_MS: u32 = 10_000;
     page(&format!(
         r#"<div class="bar"></div>
@@ -18,11 +21,10 @@ pub fn loading(site: &str, url: &str) -> String {
 </div>
 <script>
   // Two frames first, so this page paints before the site navigation replaces it.
-  requestAnimationFrame(() => requestAnimationFrame(() => location.replace({url})));
+  requestAnimationFrame(() => requestAnimationFrame(() => window.ipc.postMessage('show-site:{load_id}')));
   setTimeout(() => document.getElementById('slow').hidden = false, {SLOW_AFTER_MS});
 </script>"#,
         site = html_escape(site),
-        url = js_string(url),
     ))
 }
 
@@ -67,27 +69,20 @@ fn html_escape(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
-/// A JavaScript string literal that is also safe inside a `<script>` element.
-fn js_string(text: &str) -> String {
-    serde_json::to_string(text).expect("strings always serialize").replace('<', "\\u003c")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn loading_page_navigates_to_the_site() {
-        let page = loading("Twitch", "https://www.twitch.tv");
-        assert!(page.contains(r#"location.replace("https://www.twitch.tv")"#));
+    fn loading_page_asks_for_its_own_load() {
+        let page = loading("Twitch", 7);
+        assert!(page.contains("postMessage('show-site:7')"));
         assert!(page.contains("Loading Twitch"));
     }
 
     #[test]
-    fn user_text_cannot_break_out_of_the_page() {
-        let page = loading("<b>x</b>", "https://e.com/\"</script><script>alert(1)//");
-        assert!(page.contains("&lt;b&gt;x&lt;/b&gt;"));
-        assert!(!page.contains("</script><script>alert"));
+    fn site_names_cannot_break_out_of_the_page() {
+        assert!(loading("<b>x</b>", 1).contains("&lt;b&gt;x&lt;/b&gt;"));
     }
 
     #[test]

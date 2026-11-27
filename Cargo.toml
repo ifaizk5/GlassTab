@@ -1,6 +1,6 @@
 [package]
 name = "glasstab"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2021"
 description = "Float YouTube Shorts, TikTok, Reels and any website over your game, controlled by hotkeys."
 license = "MIT"
@@ -20,7 +20,11 @@ windows = { version = "0.62", features = [
     "Win32_System_Registry",
     "Win32_System_Threading",
     "Win32_Security",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Shell",
 ] }
+ureq = { version = "3", default-features = false, features = ["native-tls", "json"] }
+sha2 = "0.11"
 
 [build-dependencies]
 embed-resource = "3"

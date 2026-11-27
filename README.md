@@ -8,7 +8,7 @@
 - **Hotkeys for everything:** next, pause, seek, volume and opacity.
 - **One key to vanish:** `Alt+X` hides it, pauses the video and suspends the page.
 - **Never touches the game:** no injection, no hooks, no memory reads; just a normal top-most window.
-- **Tiny:** about a 1 MB app, written in Rust on Microsoft Edge WebView2.
+- **Small:** about a 2 MB app, written in Rust on Microsoft Edge WebView2.
 
 Windows 10 (1809+) and 11, 64-bit. Early preview: expect rough edges.
 
@@ -65,17 +65,14 @@ In Interact mode, Alt+drag moves the overlay and Alt+Shift+drag resizes it.
 
 ## Settings
 
-Settings live in `%APPDATA%\GlassTab\settings.json` (with `settings.bak.json` as a backup). To edit them, use **Edit settings** in the tray menu, then restart the app. Hotkeys use the `Alt+X` format. Custom sites go in `customPresets`:
+Choose **Settings…** in the tray menu. Changes apply as soon as you save, hotkeys included: click a shortcut and press the new keys. You can add your own sites there, with portrait sizing, a phone layout (the site's mobile version) and how next/previous works. The first time GlassTab starts, the settings window opens with a short welcome.
 
-```json
-"customPresets": [
-  { "id": "wiki", "name": "Game wiki", "url": "https://example.com", "portrait": false, "navigation": "none" }
-]
-```
+Settings are stored in `%APPDATA%\GlassTab\settings.json` (with `settings.bak.json` as a backup). Site sign-ins live in `%LOCALAPPDATA%\GlassTab\WebView2`, and errors are logged to `%LOCALAPPDATA%\GlassTab\glasstab.log`.
 
-`navigation` is `arrow-keys` (feeds), `youtube-player`, or `none`.
+## Updates and crash reports
 
-Site sign-ins live in `%LOCALAPPDATA%\GlassTab\WebView2`, and errors are logged to `%LOCALAPPDATA%\GlassTab\glasstab.log`.
+- **Updates:** GlassTab checks GitHub Releases at start-up and once a day. When a newer version exists, the tray menu shows **Install update**; choosing it downloads the setup, checks it against the SHA-256 published in the release notes, installs it silently and restarts GlassTab. Releases must list `<sha256>  GlassTab-Setup-<version>.exe` in their notes.
+- **Crash reports:** a crash writes a report to `%LOCALAPPDATA%\GlassTab\crash-report.txt`. On the next start GlassTab offers to open a pre-filled GitHub issue; nothing is sent unless you submit it.
 
 ## Code map
 
@@ -86,6 +83,9 @@ Site sign-ins live in `%LOCALAPPDATA%\GlassTab\WebView2`, and errors are logged 
 | `src/inject.js` | In-page media controls and Interact-mode gestures |
 | `src/settings.rs` | Settings with atomic save, backup and recovery (unit tested) |
 | `src/pages.rs` | Local loading and error pages (never a blank overlay) |
+| `src/settings_window.rs`, `src/settings.html` | Settings window and first-run welcome |
+| `src/updater.rs` | Update check, download and checksum verification |
+| `src/crash.rs` | Local crash reports and the GitHub issue link |
 | `src/presets.rs`, `src/actions.rs`, `src/tray.rs` | Presets, hotkey actions, tray menu |
 | `installer/` | Inno Setup script, icon and build script |
 | `brand/` | Logo kit: every variation generated from one geometry ([guide](brand/README.md)) |
@@ -93,7 +93,7 @@ Site sign-ins live in `%LOCALAPPDATA%\GlassTab\WebView2`, and errors are logged 
 
 ## Not in this version yet
 
-Controller support, onboarding, auto-update, crash reporting, exclusive-fullscreen detection, re-asserting top-most when another window takes over, and an in-app settings UI.
+Controller support, exclusive-fullscreen detection, hiding from screen capture and per-game layouts.
 
 ## License
 

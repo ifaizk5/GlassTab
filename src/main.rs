@@ -1,18 +1,25 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod actions;
+mod crash;
 mod logfile;
 mod pages;
 mod presets;
 mod settings;
+mod settings_window;
 mod tray;
+mod updater;
 mod win32;
 
 use std::{
+    cell::Cell,
     collections::{BTreeMap, HashMap},
     error::Error,
-    path::PathBuf,
+    path::{Path, PathBuf},
+    process::Command,
+    rc::Rc,
     sync::Arc,
+    thread,
     time::{Duration, Instant},
 };
 
@@ -33,8 +40,11 @@ use wry::{NewWindowResponse, PageLoadEvent, WebContext, WebView, WebViewBuilder}
 
 use actions::Action;
 use presets::Preset;
-use settings::{Layout, Settings, SettingsFile, MIN_OPACITY};
+use serde::Serialize;
+use settings::{Editable, Layout, Settings, SettingsFile, MIN_OPACITY};
+use settings_window::SettingsWindow;
 use tray::{Tray, TrayCommand};
+use updater::Release;
 
 const INJECTED_SCRIPT: &str = include_str!("inject.js");
 /// Pressing show/hide twice within this window hides and mutes at once.
@@ -44,9 +54,12 @@ const VOLUME_STEP: f64 = 0.1;
 const OPACITY_STEP: f64 = 0.05;
 const MIN_SIZE: LogicalSize<f64> = LogicalSize::new(240.0, 160.0);
 const SCREEN_MARGIN: f64 = 24.0;
+const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+/// The id of the load the overlay starts with, before any site is switched.
+const FIRST_LOAD: u64 = 1;
 
 #[derive(Debug)]
-enum UserEvent {
+pub(crate) enum UserEvent {
     HotKey(GlobalHotKeyEvent),
     Menu(MenuId),
     TrayClicked,
@@ -56,8 +69,12 @@ enum UserEvent {
     PageLoaded,
     /// WebView2 confirmed a navigation succeeded; carries the URL.
     SiteLoaded(String),
-    /// The site failed to load; carries a readable reason.
-    LoadFailed(String),
+    /// A navigation failed: the load it belonged to, and a readable reason.
+    LoadFailed(u64, String),
+    /// A message from the settings page.
+    SettingsMessage(String),
+    UpdateAvailable(Release),
+    UpdateDownloaded(Result<PathBuf, String>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,11 +91,18 @@ struct App {
     webview: WebView,
     window: Window,
     hwnd: HWND,
-    _web_context: WebContext,
-    _hotkey_manager: GlobalHotKeyManager,
-    _single_instance: win32::SingleInstance,
-    hotkeys: HashMap<u32, Action>,
+    web_context: WebContext,
+    hotkey_manager: GlobalHotKeyManager,
+    /// Released early when an update installs, because setup will not run while it is held.
+    single_instance: Option<win32::SingleInstance>,
+    hotkeys: HashMap<u32, (HotKey, Action)>,
     tray: Tray,
+    settings_window: Option<SettingsWindow>,
+    /// Show the welcome panel the first time the settings page loads.
+    show_welcome: bool,
+    proxy: EventLoopProxy<UserEvent>,
+    default_user_agent: String,
+    available_update: Option<Release>,
     settings: Settings,
     settings_file: SettingsFile,
     mode: Mode,
@@ -91,6 +115,8 @@ struct App {
     first_page_loaded: bool,
     /// The last site load failed; showing the overlay again retries it.
     load_failed: bool,
+    /// Numbers each site load, so results from replaced loads can be ignored.
+    current_load: Rc<Cell<u64>>,
 }
 
 fn main() {
@@ -112,8 +138,11 @@ fn run() -> Result<(), Box<dyn Error>> {
     let local_dir = known_dir("LOCALAPPDATA")?.join("GlassTab");
     std::fs::create_dir_all(&local_dir)?;
     logfile::init(local_dir.join("glasstab.log"));
+    crash::install(local_dir.clone());
+    offer_to_report_previous_crash(&local_dir);
 
     let settings_file = SettingsFile::new(known_dir("APPDATA")?.join("GlassTab").join("settings.json"));
+    let first_run = !settings_file.path().exists();
     let (settings, warning) = settings_file.load();
     if let Some(warning) = warning {
         logfile::write(&warning);
@@ -127,6 +156,9 @@ fn run() -> Result<(), Box<dyn Error>> {
     let hwnd = win32::hwnd_of(&window);
     win32::make_overlay(hwnd);
     win32::set_opacity(hwnd, settings.opacity)?;
+    if let Err(error) = win32::keep_on_top(hwnd) {
+        logfile::write(&error);
+    }
 
     // Tray, hotkeys and the (still empty) overlay come first: none of them wait on WebView2.
     let hotkey_manager = GlobalHotKeyManager::new()?;
@@ -145,24 +177,31 @@ fn run() -> Result<(), Box<dyn Error>> {
 
     let mut web_context = WebContext::new(Some(local_dir.join("WebView2")));
     let webview = create_webview(&window, &mut web_context, &settings.current_preset(), event_loop.create_proxy())?;
+    let current_load = Rc::new(Cell::new(FIRST_LOAD));
     let navigation_proxy = event_loop.create_proxy();
-    win32::on_navigation_completed(&webview, move |result| {
+    win32::on_navigation_completed(&webview, Rc::clone(&current_load), move |load, result| {
         let _ = navigation_proxy.send_event(match result {
             Ok(url) => UserEvent::SiteLoaded(url),
-            Err(reason) => UserEvent::LoadFailed(reason),
+            Err(reason) => UserEvent::LoadFailed(load, reason),
         });
     })?;
+    let default_user_agent = win32::user_agent(&webview)?;
     logfile::write(&format!("Startup: web view created at {} ms", started.elapsed().as_millis()));
 
     let mut app = App {
         webview,
         window,
         hwnd,
-        _web_context: web_context,
-        _hotkey_manager: hotkey_manager,
-        _single_instance: single_instance,
+        web_context,
+        hotkey_manager,
+        single_instance: Some(single_instance),
         hotkeys,
         tray,
+        settings_window: None,
+        show_welcome: first_run,
+        proxy: event_loop.create_proxy(),
+        default_user_agent,
+        available_update: None,
         settings,
         settings_file,
         mode: Mode::Hidden,
@@ -174,10 +213,49 @@ fn run() -> Result<(), Box<dyn Error>> {
         started,
         first_page_loaded: false,
         load_failed: false,
+        current_load,
     };
+    // The page is still on GlassTab's loading screen, so this applies to the site load.
+    app.apply_user_agent(&app.settings.current_preset());
     app.show();
+    if first_run {
+        app.save_settings();
+        app.open_settings(&event_loop);
+    }
+    watch_for_updates(event_loop.create_proxy());
 
-    event_loop.run(move |event, _, control_flow| app.handle(event, control_flow));
+    event_loop.run(move |event, target, control_flow| app.handle(event, target, control_flow));
+}
+
+/// After a crash, offers to open a pre-filled GitHub issue. Nothing is sent automatically.
+fn offer_to_report_previous_crash(local_dir: &Path) {
+    let Some(report) = crash::take_previous(local_dir) else { return };
+    let question = "GlassTab closed unexpectedly last time.\n\nOpen a GitHub issue with the crash details? Nothing is sent until you submit it.";
+    if win32::ask_yes_no(question) {
+        if let Err(error) = win32::open_in_browser(&crash::issue_url(&report)) {
+            logfile::write(&error);
+        }
+    }
+}
+
+/// Checks GitHub once a day; stops after finding a newer release.
+fn watch_for_updates(proxy: EventLoopProxy<UserEvent>) {
+    thread::spawn(move || loop {
+        match updater::check() {
+            Ok(Some(release)) => {
+                let _ = proxy.send_event(UserEvent::UpdateAvailable(release));
+                return;
+            }
+            Ok(None) => {}
+            Err(error) => logfile::write(&format!("Update check failed: {error}")),
+        }
+        thread::sleep(UPDATE_CHECK_INTERVAL);
+    });
+}
+
+fn register_start_with_windows(enabled: bool) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+    win32::set_start_with_windows(&exe, enabled).map_err(|error| error.to_string())
 }
 
 fn known_dir(variable: &str) -> Result<PathBuf, String> {
@@ -257,7 +335,7 @@ fn create_webview(
     let ipc_proxy = proxy.clone();
     let popup_proxy = proxy.clone();
     WebViewBuilder::new_with_web_context(web_context)
-        .with_html(pages::loading(&preset.name, &preset.url))
+        .with_html(pages::loading(&preset.name, FIRST_LOAD))
         .with_initialization_script_for_main_only(INJECTED_SCRIPT, true)
         .with_ipc_handler(move |request| {
             let _ = ipc_proxy.send_event(UserEvent::PageMessage(request.into_body()));
@@ -279,44 +357,76 @@ fn create_webview(
 fn register_hotkeys(
     manager: &GlobalHotKeyManager,
     bindings: &BTreeMap<Action, String>,
-) -> (HashMap<u32, Action>, Vec<String>) {
+) -> (HashMap<u32, (HotKey, Action)>, Vec<String>) {
     let mut registered = HashMap::new();
     let mut problems = Vec::new();
     for (&action, keys) in bindings {
         let hotkey: HotKey = match keys.parse() {
             Ok(hotkey) => hotkey,
             Err(error) => {
-                problems.push(format!("{keys} ({action:?}): not a valid key combination: {error}"));
+                problems.push(format!("{}: {keys} is not a valid key combination ({error}).", action.label()));
                 continue;
             }
         };
         match manager.register(hotkey) {
             Ok(()) => {
-                registered.insert(hotkey.id(), action);
+                registered.insert(hotkey.id(), (hotkey, action));
             }
-            Err(error) => problems.push(format!("{keys} ({action:?}): already used by another app ({error})")),
+            Err(error) => problems.push(format!("{}: {keys} is already used by another app ({error}).", action.label())),
         }
     }
     (registered, problems)
 }
 
+/// What the settings page needs to draw itself.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SettingsPageData<'a> {
+    settings: Editable,
+    actions: Vec<ActionInfo>,
+    welcome: bool,
+    version: &'a str,
+    update: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+struct ActionInfo {
+    id: Action,
+    label: &'static str,
+}
+
 impl App {
-    fn handle(&mut self, event: Event<UserEvent>, control_flow: &mut ControlFlow) {
+    fn handle(&mut self, event: Event<UserEvent>, target: &EventLoopWindowTarget<UserEvent>, control_flow: &mut ControlFlow) {
         match event {
             Event::UserEvent(UserEvent::HotKey(event)) if event.state == HotKeyState::Pressed => {
-                if let Some(&action) = self.hotkeys.get(&event.id) {
+                if let Some(&(_, action)) = self.hotkeys.get(&event.id) {
                     self.perform(action);
                 }
             }
             Event::UserEvent(UserEvent::Menu(id)) => {
                 if let Some(command) = self.tray.command_for(&id) {
-                    self.run_tray_command(command);
+                    self.run_tray_command(command, target);
+                }
+            }
+            Event::UserEvent(UserEvent::SettingsMessage(message)) => self.on_settings_message(&message),
+            Event::UserEvent(UserEvent::UpdateAvailable(release)) => {
+                self.tray.show_update_status(&format!("Install update {}", release.version), true);
+                self.available_update = Some(release);
+            }
+            Event::UserEvent(UserEvent::UpdateDownloaded(Ok(installer))) => self.install_update(&installer),
+            Event::UserEvent(UserEvent::UpdateDownloaded(Err(error))) => {
+                self.report_error("Update failed", &error);
+                if let Some(release) = &self.available_update {
+                    self.tray.show_update_status(&format!("Install update {}", release.version), true);
                 }
             }
             Event::UserEvent(UserEvent::TrayClicked) => self.perform(Action::ToggleVisible),
             Event::UserEvent(UserEvent::PageMessage(message)) => self.on_page_message(&message),
             Event::UserEvent(UserEvent::OpenInOverlay(url)) => self.load_url(&url),
-            Event::UserEvent(UserEvent::LoadFailed(reason)) => self.show_load_failure(&reason),
+            Event::UserEvent(UserEvent::LoadFailed(load, reason)) if load == self.current_load.get() => {
+                self.show_load_failure(&reason)
+            }
+            Event::UserEvent(UserEvent::LoadFailed(..)) => {}
             // GlassTab's own loading and error pages are not http(s) pages.
             Event::UserEvent(UserEvent::SiteLoaded(url)) if url.starts_with("http") && !self.first_page_loaded => {
                 self.first_page_loaded = true;
@@ -327,6 +437,11 @@ impl App {
                 if self.mode == Mode::Interact {
                     self.run_script("window.__glasstab?.setInteract(true)");
                 }
+            }
+            Event::WindowEvent { event: WindowEvent::CloseRequested, window_id, .. }
+                if self.settings_window.as_ref().is_some_and(|w| w.id() == window_id) =>
+            {
+                self.settings_window = None;
             }
             // Alt+F4 in Interact mode hides the overlay instead of quitting.
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => self.hide(),
@@ -372,7 +487,7 @@ impl App {
         }
     }
 
-    fn run_tray_command(&mut self, command: TrayCommand) {
+    fn run_tray_command(&mut self, command: TrayCommand, target: &EventLoopWindowTarget<UserEvent>) {
         match command {
             TrayCommand::ToggleVisible => self.perform(Action::ToggleVisible),
             TrayCommand::ToggleInteract => self.perform(Action::ToggleInteract),
@@ -384,7 +499,8 @@ impl App {
                 self.load_preset();
             }
             TrayCommand::ToggleStartWithWindows => self.toggle_start_with_windows(),
-            TrayCommand::EditSettings => self.edit_settings(),
+            TrayCommand::OpenSettings => self.open_settings(target),
+            TrayCommand::InstallUpdate => self.download_update(),
             TrayCommand::Quit => {
                 self.save_layout();
                 self.quitting = true;
@@ -393,6 +509,10 @@ impl App {
     }
 
     fn on_page_message(&mut self, message: &str) {
+        if let Some(load) = message.strip_prefix("show-site:") {
+            self.open_site_for_load(load);
+            return;
+        }
         let result = match message {
             "retry" => {
                 self.load_preset();
@@ -559,9 +679,20 @@ impl App {
     fn load_preset(&mut self) {
         let preset = self.settings.current_preset();
         self.load_failed = false;
-        if let Err(error) = self.webview.load_html(&pages::loading(&preset.name, &preset.url)) {
+        self.current_load.set(self.current_load.get() + 1);
+        self.apply_user_agent(&preset);
+        if let Err(error) = self.webview.load_html(&pages::loading(&preset.name, self.current_load.get())) {
             self.report_error(&format!("Could not open {}", preset.url), &error);
         }
+    }
+
+    /// Called by a loading page once it has painted. Pages a newer load replaced are ignored,
+    /// so switching sites quickly never lands on an older site.
+    fn open_site_for_load(&self, load: &str) {
+        if load.parse() != Ok(self.current_load.get()) {
+            return;
+        }
+        self.load_url(&self.settings.current_preset().url);
     }
 
     fn show_load_failure(&mut self, reason: &str) {
@@ -583,10 +714,7 @@ impl App {
 
     fn toggle_start_with_windows(&mut self) {
         let enabled = !self.settings.start_with_windows;
-        let result = std::env::current_exe()
-            .map_err(|error| error.to_string())
-            .and_then(|exe| win32::set_start_with_windows(&exe, enabled).map_err(|error| error.to_string()));
-        match result {
+        match register_start_with_windows(enabled) {
             Ok(()) => {
                 self.settings.start_with_windows = enabled;
                 self.save_settings();
@@ -596,10 +724,130 @@ impl App {
         self.tray.show_start_with_windows(self.settings.start_with_windows);
     }
 
-    fn edit_settings(&self) {
+    fn open_settings(&mut self, target: &EventLoopWindowTarget<UserEvent>) {
+        if let Some(window) = &self.settings_window {
+            window.bring_to_front();
+            return;
+        }
+        match SettingsWindow::open(target, &mut self.web_context, self.proxy.clone()) {
+            Ok(window) => self.settings_window = Some(window),
+            Err(error) => self.report_error("Could not open settings", &error),
+        }
+    }
+
+    fn on_settings_message(&mut self, message: &str) {
+        if message == "ready" {
+            self.send_settings_page_data();
+        } else if message == "close" {
+            self.settings_window = None;
+        } else if let Some(json) = message.strip_prefix("save:") {
+            let problems = match serde_json::from_str::<Editable>(json) {
+                Ok(edit) => self.apply_settings(edit),
+                Err(error) => vec![format!("The settings page sent something unexpected: {error}")],
+            };
+            if let Some(window) = &self.settings_window {
+                window.send("saved", &problems);
+            }
+        } else {
+            logfile::write(&format!("Ignored unknown settings message: {message}"));
+        }
+    }
+
+    fn send_settings_page_data(&mut self) {
+        let Some(window) = &self.settings_window else { return };
+        let data = SettingsPageData {
+            settings: self.settings.editable(),
+            actions: actions::default_bindings().into_iter().map(|(id, _)| ActionInfo { id, label: id.label() }).collect(),
+            welcome: self.show_welcome,
+            version: updater::CURRENT_VERSION,
+            update: self.available_update.as_ref().map(|release| release.version.as_str()),
+        };
+        window.send("load", &data);
+        self.show_welcome = false;
+    }
+
+    /// Applies a validated edit from the settings page and returns anything that
+    /// could not take effect, such as a hotkey another app already owns.
+    fn apply_settings(&mut self, edit: Editable) -> Vec<String> {
+        let before = self.settings.clone();
+        if let Err(problems) = self.settings.apply(edit) {
+            return problems;
+        }
+        let mut problems = Vec::new();
+        if self.settings.hotkeys != before.hotkeys {
+            problems.extend(self.reregister_hotkeys());
+            self.tray.set_hotkey_labels(&self.settings.hotkeys);
+        }
+        if self.settings.start_with_windows != before.start_with_windows {
+            if let Err(error) = register_start_with_windows(self.settings.start_with_windows) {
+                problems.push(format!("Start with Windows: {error}"));
+                self.settings.start_with_windows = before.start_with_windows;
+            }
+            self.tray.show_start_with_windows(self.settings.start_with_windows);
+        }
+        if self.settings.opacity != before.opacity {
+            if let Err(error) = win32::set_opacity(self.hwnd, self.settings.opacity) {
+                problems.push(format!("Opacity: {error}"));
+            }
+        }
+        if self.settings.volume != before.volume {
+            self.run_script(&format!("window.__glasstab?.setVolume({})", self.settings.volume));
+        }
+        if self.settings.custom_presets != before.custom_presets {
+            if let Err(error) = self.tray.set_presets(&self.settings.presets(), &self.settings.preset) {
+                problems.push(format!("Tray menu: {error}"));
+            }
+        }
+        if self.settings.current_preset() != before.current_preset() {
+            self.load_preset();
+        }
         self.save_settings();
-        if let Err(error) = std::process::Command::new("notepad.exe").arg(self.settings_file.path()).spawn() {
-            self.report_error("Could not open the settings file", &error);
+        problems
+    }
+
+    fn reregister_hotkeys(&mut self) -> Vec<String> {
+        let old: Vec<HotKey> = self.hotkeys.values().map(|&(hotkey, _)| hotkey).collect();
+        if let Err(error) = self.hotkey_manager.unregister_all(&old) {
+            logfile::write(&format!("Could not release the old hotkeys: {error}"));
+        }
+        let (registered, problems) = register_hotkeys(&self.hotkey_manager, &self.settings.hotkeys);
+        self.hotkeys = registered;
+        problems
+    }
+
+    fn download_update(&self) {
+        let Some(release) = self.available_update.clone() else { return };
+        self.tray.show_update_status(&format!("Downloading update {}…", release.version), false);
+        let proxy = self.proxy.clone();
+        thread::spawn(move || {
+            let result = updater::download(&release, &std::env::temp_dir());
+            let _ = proxy.send_event(UserEvent::UpdateDownloaded(result));
+        });
+    }
+
+    /// Runs the downloaded setup silently and quits; setup restarts GlassTab when done.
+    fn install_update(&mut self, installer: &Path) {
+        self.save_layout();
+        // Setup refuses to run while a GlassTab holds the single-instance lock.
+        self.single_instance = None;
+        match Command::new(installer).args(["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]).spawn() {
+            Ok(_) => self.quitting = true,
+            Err(error) => {
+                self.single_instance = win32::claim_single_instance().ok().flatten();
+                self.report_error("Could not start the update", &error);
+            }
+        }
+    }
+
+    /// Sites marked "phone layout" get a mobile user agent; the rest get the browser's own.
+    fn apply_user_agent(&self, preset: &Preset) {
+        let user_agent = if preset.mobile {
+            presets::mobile_user_agent(&self.default_user_agent)
+        } else {
+            self.default_user_agent.clone()
+        };
+        if let Err(error) = win32::set_user_agent(&self.webview, &user_agent) {
+            logfile::write(&format!("Could not set the user agent: {error}"));
         }
     }
 

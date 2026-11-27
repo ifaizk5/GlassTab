@@ -19,6 +19,26 @@ pub enum Action {
     CyclePreset,
 }
 
+impl Action {
+    pub fn label(self) -> &'static str {
+        match self {
+            Action::ToggleVisible => "Show / hide",
+            Action::ToggleInteract => "Interact mode",
+            Action::PlayPause => "Play / pause",
+            Action::Next => "Next",
+            Action::Previous => "Previous",
+            Action::SeekForward => "Forward 10 s",
+            Action::SeekBack => "Back 10 s",
+            Action::VolumeUp => "Volume up",
+            Action::VolumeDown => "Volume down",
+            Action::ToggleMute => "Mute",
+            Action::OpacityUp => "More opaque",
+            Action::OpacityDown => "More see-through",
+            Action::CyclePreset => "Next site",
+        }
+    }
+}
+
 pub fn default_bindings() -> Vec<(Action, &'static str)> {
     vec![
         (Action::ToggleVisible, "Alt+X"),

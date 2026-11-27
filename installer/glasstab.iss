@@ -4,7 +4,7 @@
 
 #define AppName "GlassTab"
 ; Keep in sync with Cargo.toml.
-#define AppVersion "0.1.1"
+#define AppVersion "0.2.0"
 #define AppExe "GlassTab.exe"
 #define WebView2Key "Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
 #define WebView2Bootstrapper "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
@@ -48,6 +48,8 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopico
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "Launch GlassTab"; Flags: nowait postinstall skipifsilent
+; In-app updates run setup silently; start GlassTab again once it finishes.
+Filename: "{app}\{#AppExe}"; Flags: nowait; Check: WizardSilent
 
 [Code]
 function HasWebView2Version(RootKey: Integer; SubKey: String): Boolean;

@@ -1,11 +1,18 @@
 //! Thin wrappers over the Win32 and WebView2 calls the overlay needs.
 //! Everything here acts only on GlassTab's own windows; no other process is touched.
 
-use std::{ffi::c_void, path::Path};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    ffi::c_void,
+    path::Path,
+    rc::Rc,
+    sync::atomic::{AtomicPtr, Ordering},
+};
 
 use webview2_com::{
     Microsoft::Web::WebView2::Win32::{
-        ICoreWebView2_19, ICoreWebView2_3, ICoreWebView2_8, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+        ICoreWebView2Settings2, ICoreWebView2_19, ICoreWebView2_3, ICoreWebView2_8, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
         COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL, COREWEBVIEW2_WEB_ERROR_STATUS,
         COREWEBVIEW2_WEB_ERROR_STATUS_CANNOT_CONNECT, COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED,
         COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_RESET, COREWEBVIEW2_WEB_ERROR_STATUS_DISCONNECTED,
@@ -13,18 +20,23 @@ use webview2_com::{
         COREWEBVIEW2_WEB_ERROR_STATUS_SERVER_UNREACHABLE, COREWEBVIEW2_WEB_ERROR_STATUS_TIMEOUT,
         COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN,
     },
-    NavigationCompletedEventHandler, TrySuspendCompletedHandler,
+    NavigationCompletedEventHandler, NavigationStartingEventHandler, TrySuspendCompletedHandler,
 };
 use windows::{
-    core::{Interface, HSTRING},
+    core::{Interface, HSTRING, PWSTR},
     Win32::{
         Foundation::{CloseHandle, GetLastError, COLORREF, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, HANDLE, HWND},
         System::{
             Registry::{RegDeleteKeyValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ},
             Threading::CreateMutexW,
         },
+        UI::{
+            Accessibility::{SetWinEventHook, HWINEVENTHOOK},
+            Shell::ShellExecuteW,
+        },
         UI::WindowsAndMessaging::{
-            GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW, MessageBoxW, SM_CXSMICON, SM_CYSMICON, SetForegroundWindow,
+            GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW, IsWindowVisible, KillTimer, MessageBoxW, SetTimer, EVENT_SYSTEM_FOREGROUND, IDYES,
+            MB_ICONQUESTION, MB_YESNO, SW_SHOWNORMAL, WINEVENT_OUTOFCONTEXT, SM_CXSMICON, SM_CYSMICON, SetForegroundWindow,
             SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE,
             HWND_TOPMOST, LWA_ALPHA, MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MB_TOPMOST, SWP_NOACTIVATE,
             SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, WINDOW_EX_STYLE, WS_EX_LAYERED,
@@ -104,6 +116,70 @@ pub fn show_message(text: &str, is_error: bool) {
     }
 }
 
+/// Asks a yes/no question at startup (never while the overlay is in use).
+pub fn ask_yes_no(text: &str) -> bool {
+    let style = MB_YESNO | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND;
+    unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from("GlassTab"), style) == IDYES }
+}
+
+/// Opens a web address in the user's default browser.
+pub fn open_in_browser(url: &str) -> Result<(), String> {
+    let result = unsafe { ShellExecuteW(None, &HSTRING::from("open"), &HSTRING::from(url), None, None, SW_SHOWNORMAL) };
+    // ShellExecute reports success as any value above 32.
+    if result.0 as isize > 32 {
+        Ok(())
+    } else {
+        Err(format!("Windows could not open {url} (code {})", result.0 as isize))
+    }
+}
+
+static OVERLAY_HWND: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+
+/// Puts the overlay back on top whenever another window comes to the front, because a
+/// full-screen game that is itself top-most would otherwise cover it. The hook runs out
+/// of context: Windows calls back into this process; nothing is loaded into the game.
+pub fn keep_on_top(hwnd: HWND) -> Result<(), String> {
+    OVERLAY_HWND.store(hwnd.0, Ordering::Relaxed);
+    let hook = unsafe {
+        SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(on_foreground_changed), 0, 0, WINEVENT_OUTOFCONTEXT)
+    };
+    if hook.is_invalid() {
+        Err("Windows did not accept the foreground-change hook.".into())
+    } else {
+        Ok(())
+    }
+}
+
+/// Some apps raise themselves again just after taking the foreground (for example a
+/// game re-applying its own always-on-top), which would undo the first re-raise. The
+/// overlay is therefore lifted once more after this delay.
+const RAISE_AGAIN_AFTER_MS: u32 = 300;
+
+unsafe extern "system" fn on_foreground_changed(_: HWINEVENTHOOK, _: u32, foreground: HWND, _: i32, _: i32, _: u32, _: u32) {
+    if foreground.0 == OVERLAY_HWND.load(Ordering::Relaxed) {
+        return;
+    }
+    raise_overlay();
+    unsafe { SetTimer(None, 0, RAISE_AGAIN_AFTER_MS, Some(raise_overlay_again)) };
+}
+
+unsafe extern "system" fn raise_overlay_again(_: HWND, _: u32, timer: usize, _: u32) {
+    if let Err(error) = unsafe { KillTimer(None, timer) } {
+        logfile::write(&format!("Could not stop the re-raise timer: {error}"));
+    }
+    raise_overlay();
+}
+
+fn raise_overlay() {
+    let overlay = HWND(OVERLAY_HWND.load(Ordering::Relaxed));
+    if !unsafe { IsWindowVisible(overlay) }.as_bool() {
+        return;
+    }
+    if let Err(error) = show_on_top_without_focus(overlay) {
+        logfile::write(&format!("Could not keep the overlay on top: {error}"));
+    }
+}
+
 /// Held for the life of the process; a second launch sees it and exits.
 pub struct SingleInstance(HANDLE);
 
@@ -180,11 +256,34 @@ pub fn set_webview_active(webview: &WebView, active: bool) -> windows::core::Res
 /// Reports how each top-level navigation ended: `Ok(url)` once a page has loaded,
 /// `Err(reason)` with a readable reason when it failed. Navigations that GlassTab
 /// itself cancels (switching sites mid-load) are not reported.
-pub fn on_navigation_completed(webview: &WebView, report: impl Fn(Result<String, String>) + 'static) -> windows::core::Result<()> {
+///
+/// Each report carries the value `current_load` had when that navigation started,
+/// so the app can ignore results from loads it has since replaced.
+pub fn on_navigation_completed(
+    webview: &WebView,
+    current_load: Rc<Cell<u64>>,
+    report: impl Fn(u64, Result<String, String>) + 'static,
+) -> windows::core::Result<()> {
     let controller = webview.controller();
     let core = unsafe { controller.CoreWebView2()? };
+    let load_of_navigation: Rc<RefCell<HashMap<u64, u64>>> = Rc::default();
+
+    let started = Rc::clone(&load_of_navigation);
+    let starting = NavigationStartingEventHandler::create(Box::new(move |_, args| {
+        let Some(args) = args else { return Ok(()) };
+        let mut navigation = 0;
+        unsafe { args.NavigationId(&mut navigation)? };
+        started.borrow_mut().insert(navigation, current_load.get());
+        Ok(())
+    }));
+    let mut token = 0;
+    unsafe { core.add_NavigationStarting(&starting, &mut token)? };
+
     let handler = NavigationCompletedEventHandler::create(Box::new(move |sender, args| {
         let (Some(sender), Some(args)) = (sender, args) else { return Ok(()) };
+        let mut navigation = 0;
+        unsafe { args.NavigationId(&mut navigation)? };
+        let Some(load) = load_of_navigation.borrow_mut().remove(&navigation) else { return Ok(()) };
         let mut succeeded = windows::core::BOOL::default();
         let mut status = COREWEBVIEW2_WEB_ERROR_STATUS::default();
         unsafe {
@@ -194,13 +293,12 @@ pub fn on_navigation_completed(webview: &WebView, report: impl Fn(Result<String,
         if succeeded.as_bool() {
             let mut source = windows::core::PWSTR::null();
             unsafe { sender.Source(&mut source)? };
-            report(Ok(webview2_com::take_pwstr(source)));
+            report(load, Ok(webview2_com::take_pwstr(source)));
         } else if status != COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED {
-            report(Err(failure_reason(status)));
+            report(load, Err(failure_reason(status)));
         }
         Ok(())
     }));
-    let mut token = 0;
     unsafe { core.add_NavigationCompleted(&handler, &mut token) }
 }
 
@@ -216,6 +314,21 @@ fn failure_reason(status: COREWEBVIEW2_WEB_ERROR_STATUS) -> String {
         | COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_RESET => "The connection to the site failed.".into(),
         other => format!("The page failed to load (WebView2 error {}).", other.0),
     }
+}
+
+fn webview_settings(webview: &WebView) -> windows::core::Result<ICoreWebView2Settings2> {
+    unsafe { webview.controller().CoreWebView2()?.Settings()?.cast() }
+}
+
+pub fn user_agent(webview: &WebView) -> windows::core::Result<String> {
+    let mut value = PWSTR::null();
+    unsafe { webview_settings(webview)?.UserAgent(&mut value)? };
+    Ok(webview2_com::take_pwstr(value))
+}
+
+/// Applies to the next navigation, so call it before loading a site.
+pub fn set_user_agent(webview: &WebView, user_agent: &str) -> windows::core::Result<()> {
+    unsafe { webview_settings(webview)?.SetUserAgent(&HSTRING::from(user_agent)) }
 }
 
 /// Mutes natively, so it works even if the page has stopped responding.

@@ -19,6 +19,9 @@ pub struct Preset {
     pub url: String,
     pub portrait: bool,
     pub navigation: Navigation,
+    /// Ask the site for its phone layout (sends a mobile user agent).
+    #[serde(default)]
+    pub mobile: bool,
 }
 
 impl Preset {
@@ -39,6 +42,7 @@ pub fn built_in() -> Vec<Preset> {
         url: url.into(),
         portrait,
         navigation,
+        mobile: false,
     };
     vec![
         preset("shorts", "YouTube Shorts", "https://www.youtube.com/shorts", true, Navigation::ArrowKeys),
@@ -48,4 +52,26 @@ pub fn built_in() -> Vec<Preset> {
         preset("twitch", "Twitch", "https://www.twitch.tv", false, Navigation::None),
         preset("kick", "Kick", "https://kick.com", false, Navigation::None),
     ]
+}
+
+/// The browser's own user agent, rewritten to describe a phone, so sites serve their
+/// mobile layout while the engine version stays current.
+pub fn mobile_user_agent(desktop: &str) -> String {
+    let phone = desktop.replacen("Windows NT 10.0; Win64; x64", "Linux; Android 14; Pixel 8", 1);
+    let without_edge = phone.split(" Edg/").next().unwrap_or(&phone);
+    without_edge.replacen(" Safari/", " Mobile Safari/", 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mobile_user_agent_keeps_the_engine_version() {
+        let desktop = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0";
+        assert_eq!(
+            mobile_user_agent(desktop),
+            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+        );
+    }
 }

@@ -1,8 +1,11 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     fs, io,
+    ops::RangeInclusive,
     path::{Path, PathBuf},
 };
+
+use global_hotkey::hotkey::HotKey;
 
 use serde::{Deserialize, Serialize};
 
@@ -12,6 +15,7 @@ use crate::{
 };
 
 pub const MIN_OPACITY: f64 = 0.2;
+pub const INTERACT_IDLE_SECONDS: RangeInclusive<u64> = 3..=120;
 
 /// Overlay position and size in physical pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,6 +77,118 @@ impl Settings {
         self.opacity = self.opacity.clamp(MIN_OPACITY, 1.0);
         self.volume = self.volume.clamp(0.0, 1.0);
     }
+
+    pub fn editable(&self) -> Editable {
+        Editable {
+            opacity: self.opacity,
+            volume: self.volume,
+            interact_idle_seconds: self.interact_idle_seconds,
+            keep_audio_when_hidden: self.keep_audio_when_hidden,
+            start_with_windows: self.start_with_windows,
+            hotkeys: self.hotkeys.clone(),
+            custom_presets: self.custom_presets.clone(),
+        }
+    }
+
+    /// Applies an edit from the settings window. If any field is invalid nothing
+    /// changes and every problem is returned, so the user can fix them all at once.
+    pub fn apply(&mut self, edit: Editable) -> Result<(), Vec<String>> {
+        let problems = edit.problems();
+        if !problems.is_empty() {
+            return Err(problems);
+        }
+        self.opacity = edit.opacity;
+        self.volume = edit.volume;
+        self.interact_idle_seconds = edit.interact_idle_seconds;
+        self.keep_audio_when_hidden = edit.keep_audio_when_hidden;
+        self.start_with_windows = edit.start_with_windows;
+        self.hotkeys = edit.hotkeys;
+        self.custom_presets = with_unique_ids(edit.custom_presets);
+        Ok(())
+    }
+}
+
+/// The part of the settings the settings window can change.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Editable {
+    pub opacity: f64,
+    pub volume: f64,
+    pub interact_idle_seconds: u64,
+    pub keep_audio_when_hidden: bool,
+    pub start_with_windows: bool,
+    pub hotkeys: BTreeMap<Action, String>,
+    pub custom_presets: Vec<Preset>,
+}
+
+impl Editable {
+    fn problems(&self) -> Vec<String> {
+        let mut problems = Vec::new();
+        if !(MIN_OPACITY..=1.0).contains(&self.opacity) {
+            problems.push(format!("Opacity must be between {}% and 100%.", MIN_OPACITY * 100.0));
+        }
+        if !(0.0..=1.0).contains(&self.volume) {
+            problems.push("Volume must be between 0% and 100%.".into());
+        }
+        if !INTERACT_IDLE_SECONDS.contains(&self.interact_idle_seconds) {
+            problems.push(format!(
+                "Interact mode must time out after {} to {} seconds.",
+                INTERACT_IDLE_SECONDS.start(),
+                INTERACT_IDLE_SECONDS.end()
+            ));
+        }
+        problems.extend(hotkey_problems(&self.hotkeys));
+        for preset in &self.custom_presets {
+            let name = preset.name.trim();
+            if name.is_empty() {
+                problems.push("Every custom site needs a name.".into());
+            }
+            if !(preset.url.starts_with("https://") || preset.url.starts_with("http://")) {
+                let site = if name.is_empty() { "A custom site" } else { name };
+                problems.push(format!("{site}: the address must start with https:// or http://."));
+            }
+        }
+        problems
+    }
+}
+
+fn hotkey_problems(hotkeys: &BTreeMap<Action, String>) -> Vec<String> {
+    let mut problems = Vec::new();
+    let mut used_by: HashMap<u32, Action> = HashMap::new();
+    for (&action, keys) in hotkeys {
+        let hotkey: HotKey = match keys.parse() {
+            Ok(hotkey) => hotkey,
+            Err(_) => {
+                problems.push(format!("{}: \"{keys}\" is not a key combination.", action.label()));
+                continue;
+            }
+        };
+        // A bare key would be swallowed system-wide, including inside the game.
+        if hotkey.mods.is_empty() {
+            problems.push(format!("{}: add Ctrl, Alt, Shift or Win to {keys}.", action.label()));
+        }
+        if let Some(other) = used_by.insert(hotkey.id(), action) {
+            problems.push(format!("{} and {} both use {keys}.", other.label(), action.label()));
+        }
+    }
+    problems
+}
+
+/// New custom sites arrive without an id; existing ones keep theirs so a site the
+/// overlay is showing stays selected after an edit.
+fn with_unique_ids(presets: Vec<Preset>) -> Vec<Preset> {
+    let mut taken: Vec<String> = presets::built_in().into_iter().map(|p| p.id).collect();
+    presets
+        .into_iter()
+        .map(|mut preset| {
+            preset.name = preset.name.trim().to_string();
+            if preset.id.is_empty() || taken.contains(&preset.id) {
+                preset.id = (1..).map(|n| format!("custom-{n}")).find(|id| !taken.contains(id)).expect("ids are unbounded");
+            }
+            taken.push(preset.id.clone());
+            preset
+        })
+        .collect()
 }
 
 pub struct SettingsFile {
@@ -211,6 +327,43 @@ mod tests {
         assert_eq!(settings, Settings::default());
         assert!(warning.unwrap().contains("Using defaults"));
         assert!(file.sibling("settings.corrupt.json").exists());
+    }
+
+    fn custom_site(id: &str, name: &str, url: &str) -> Preset {
+        Preset { id: id.into(), name: name.into(), url: url.into(), portrait: false, navigation: crate::presets::Navigation::None, mobile: false }
+    }
+
+    #[test]
+    fn valid_edit_is_applied_and_new_sites_get_ids() {
+        let mut settings = Settings::default();
+        let mut edit = settings.editable();
+        edit.opacity = 0.5;
+        edit.custom_presets = vec![custom_site("", " Wiki ", "https://example.com")];
+        settings.apply(edit).unwrap();
+        assert_eq!(settings.opacity, 0.5);
+        assert_eq!((settings.custom_presets[0].id.as_str(), settings.custom_presets[0].name.as_str()), ("custom-1", "Wiki"));
+    }
+
+    #[test]
+    fn invalid_edit_changes_nothing_and_lists_every_problem() {
+        let mut settings = Settings::default();
+        let mut edit = settings.editable();
+        edit.opacity = 0.05;
+        edit.hotkeys.insert(Action::Next, "X".into());
+        edit.hotkeys.insert(Action::Previous, "Alt+X".into());
+        edit.custom_presets = vec![custom_site("", "", "example.com")];
+        let problems = settings.apply(edit).unwrap_err();
+        assert_eq!(settings, Settings::default());
+        for expected in ["Opacity", "add Ctrl, Alt, Shift or Win to X", "both use Alt+X", "needs a name", "must start with https://"] {
+            assert!(problems.iter().any(|p| p.contains(expected)), "missing: {expected} in {problems:?}");
+        }
+    }
+
+    #[test]
+    fn duplicate_or_built_in_ids_are_replaced() {
+        let sites = with_unique_ids(vec![custom_site("shorts", "A", "https://a.com"), custom_site("custom-1", "B", "https://b.com"), custom_site("custom-1", "C", "https://c.com")]);
+        let ids: Vec<&str> = sites.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, ["custom-1", "custom-2", "custom-3"]);
     }
 
     #[test]

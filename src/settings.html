@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>GlassTab settings</title>
+<style>
+  :root { --bg: #14161E; --raised: #1C1F2A; --text: #F5F6FA; --text-2: #AEB3C4; --text-3: #767B8C;
+    --rule: #2B2F3C; --blue: #4A9EFF; --alert: #FF8A80; --r: 8px; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { background: var(--bg); color: var(--text); font: 15px/1.5 "Segoe UI", system-ui, sans-serif; }
+  main { max-width: 720px; margin: 0 auto; padding: 32px 32px 120px; }
+  h1 { font-size: 24px; font-weight: 600; letter-spacing: -0.01em; }
+  h2 { font-size: 13px; font-weight: 600; color: var(--text-3); text-transform: uppercase; letter-spacing: 0.06em; margin: 36px 0 8px; }
+  .row { display: flex; align-items: center; gap: 16px; padding: 12px 0; border-top: 1px solid var(--rule); }
+  .row:last-of-type { border-bottom: 1px solid var(--rule); }
+  .row label, .row .name { flex: 1; }
+  .row small { display: block; color: var(--text-3); font-size: 13px; }
+  input, select, button { font: inherit; color: var(--text); }
+  input[type=text], input[type=url], input[type=number], select {
+    background: var(--raised); border: 1px solid var(--rule); border-radius: var(--r); padding: 6px 10px; }
+  input:focus, select:focus, button:focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; }
+  input[type=range] { width: 200px; accent-color: var(--blue); }
+  input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--blue); }
+  .value { width: 48px; text-align: right; color: var(--text-2); font-variant-numeric: tabular-nums; }
+  .keys { width: 180px; font-family: Consolas, monospace; text-align: center; cursor: pointer; }
+  .keys.listening { border-color: var(--blue); color: var(--blue); }
+  button { background: var(--raised); border: 1px solid var(--rule); border-radius: var(--r); padding: 7px 14px; cursor: pointer; }
+  button.primary { background: var(--blue); border-color: var(--blue); color: #0B1B33; font-weight: 600; }
+  button.link { background: none; border: 0; color: var(--text-3); padding: 4px 8px; }
+  .site { display: grid; grid-template-columns: 1fr 1.6fr auto; gap: 8px; padding: 12px 0; border-top: 1px solid var(--rule); }
+  .site .options { grid-column: 1 / -1; display: flex; gap: 20px; color: var(--text-2); font-size: 14px; align-items: center; }
+  .site .options label { display: flex; gap: 6px; align-items: center; }
+  .welcome { margin-top: 24px; padding: 20px 22px; border: 1px solid var(--blue); border-radius: 12px; }
+  .welcome p { color: var(--text-2); margin-top: 6px; }
+  .welcome ul { list-style: none; margin-top: 14px; display: grid; gap: 8px; }
+  .welcome kbd { font-family: Consolas, monospace; font-size: 13px; padding: 1px 8px; border: 1px solid var(--rule); border-radius: 5px; background: var(--raised); }
+  footer { position: fixed; left: 0; right: 0; bottom: 0; background: var(--bg); border-top: 1px solid var(--rule); }
+  footer .inner { max-width: 720px; margin: 0 auto; padding: 14px 32px; display: flex; align-items: center; gap: 16px; }
+  #status { flex: 1; color: var(--text-3); font-size: 14px; }
+  #problems { color: var(--alert); margin-top: 16px; display: grid; gap: 4px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Settings</h1>
+
+  <section class="welcome" id="welcome" hidden>
+    <strong>GlassTab is running.</strong>
+    <p>It lives in the system tray as a blue icon. The overlay floats over any app; clicks pass through to the app below.</p>
+    <ul id="welcome-keys"></ul>
+    <p style="margin-top:14px"><button class="primary" id="welcome-done">Got it</button></p>
+  </section>
+
+  <h2>General</h2>
+  <div class="row"><label for="opacity">Opacity<small>How see-through the overlay is.</small></label>
+    <input type="range" id="opacity" min="20" max="100" step="5"><span class="value" id="opacity-value"></span></div>
+  <div class="row"><label for="volume">Volume<small>For the site playing in the overlay.</small></label>
+    <input type="range" id="volume" min="0" max="100" step="5"><span class="value" id="volume-value"></span></div>
+  <div class="row"><label for="idle">Leave Interact mode after<small>Seconds without using the overlay.</small></label>
+    <input type="number" id="idle" style="width:80px"><span class="value">sec</span></div>
+  <div class="row"><label for="keep-audio">Keep audio when hidden<small>Otherwise hiding pauses the video.</small></label>
+    <input type="checkbox" id="keep-audio"></div>
+  <div class="row"><label for="startup">Start with Windows</label><input type="checkbox" id="startup"></div>
+
+  <h2>Hotkeys</h2>
+  <p style="color:var(--text-3);font-size:14px">Click a shortcut, then press the new keys. Include Ctrl, Alt, Shift or Win.</p>
+  <div id="hotkeys"></div>
+
+  <h2>Your sites</h2>
+  <div id="sites"></div>
+  <p style="margin-top:12px"><button id="add-site">Add a site</button></p>
+
+  <div id="problems"></div>
+</main>
+
+<footer><div class="inner">
+  <span id="status"></span>
+  <button id="close">Close</button>
+  <button class="primary" id="save">Save</button>
+</div></footer>
+
+<script>
+  const $ = (id) => document.getElementById(id);
+  const post = (message) => window.ipc.postMessage(message);
+  let actions = [];
+
+  // KeyboardEvent.code -> the key names GlassTab's hotkey parser accepts.
+  const SYMBOLS = { BracketLeft: '[', BracketRight: ']', Equal: '=', Minus: '-', Comma: ',', Period: '.', Slash: '/',
+    Semicolon: ';', Quote: "'", Backquote: '`', Backslash: '\\' };
+  function keyName(code) {
+    if (code.startsWith('Key')) return code.slice(3);
+    if (code.startsWith('Digit')) return code.slice(5);
+    if (code.startsWith('Arrow')) return code.slice(5);
+    return SYMBOLS[code] ?? code;
+  }
+  const MODIFIER_CODES = ['ControlLeft', 'ControlRight', 'AltLeft', 'AltRight', 'ShiftLeft', 'ShiftRight', 'MetaLeft', 'MetaRight'];
+
+  function hotkeyRow(action, keys) {
+    const row = document.createElement('div');
+    row.className = 'row';
+    row.innerHTML = `<span class="name"></span><input class="keys" type="text" readonly>`;
+    row.querySelector('.name').textContent = action.label;
+    const input = row.querySelector('.keys');
+    input.value = keys ?? '';
+    input.dataset.action = action.id;
+    input.addEventListener('focus', () => input.classList.add('listening'));
+    input.addEventListener('blur', () => input.classList.remove('listening'));
+    input.addEventListener('keydown', (e) => {
+      e.preventDefault();
+      if (e.key === 'Tab') return input.blur();
+      if (e.key === 'Escape') return input.blur();
+      if (e.key === 'Backspace' || e.key === 'Delete') { input.value = ''; return; }
+      if (MODIFIER_CODES.includes(e.code)) return;
+      const mods = [e.ctrlKey && 'Ctrl', e.altKey && 'Alt', e.shiftKey && 'Shift', e.metaKey && 'Super'].filter(Boolean);
+      input.value = [...mods, keyName(e.code)].join('+');
+      input.blur();
+    });
+    return row;
+  }
+
+  function siteRow(site) {
+    const row = document.createElement('div');
+    row.className = 'site';
+    row.dataset.id = site.id ?? '';
+    row.innerHTML = `
+      <input type="text" class="site-name" placeholder="Name">
+      <input type="url" class="site-url" placeholder="https://example.com">
+      <button class="link remove" title="Remove">Remove</button>
+      <div class="options">
+        <label><input type="checkbox" class="site-portrait"> Portrait</label>
+        <label><input type="checkbox" class="site-mobile"> Phone layout</label>
+        <label>Next / previous <select class="site-nav">
+          <option value="none">Not used</option><option value="arrow-keys">Arrow keys (feeds)</option>
+          <option value="youtube-player">YouTube player</option></select></label>
+      </div>`;
+    row.querySelector('.site-name').value = site.name ?? '';
+    row.querySelector('.site-url').value = site.url ?? 'https://';
+    row.querySelector('.site-portrait').checked = !!site.portrait;
+    row.querySelector('.site-mobile').checked = !!site.mobile;
+    row.querySelector('.site-nav').value = site.navigation ?? 'none';
+    row.querySelector('.remove').addEventListener('click', () => { row.remove(); markChanged(); });
+    return row;
+  }
+
+  function showPercent(input, label) { label.textContent = `${input.value}%`; }
+  function markChanged() { $('status').textContent = 'Unsaved changes'; }
+
+  window.glasstab = {
+    load({ settings, actions: list, welcome, version, update }) {
+      actions = list;
+      $('opacity').value = Math.round(settings.opacity * 100); showPercent($('opacity'), $('opacity-value'));
+      $('volume').value = Math.round(settings.volume * 100); showPercent($('volume'), $('volume-value'));
+      $('idle').value = settings.interactIdleSeconds;
+      $('keep-audio').checked = settings.keepAudioWhenHidden;
+      $('startup').checked = settings.startWithWindows;
+      $('hotkeys').replaceChildren(...actions.map((a) => hotkeyRow(a, settings.hotkeys[a.id])));
+      $('sites').replaceChildren(...settings.customPresets.map(siteRow));
+      const key = (id) => settings.hotkeys[id] ?? 'not set';
+      $('welcome-keys').innerHTML = '';
+      for (const [id, what] of [['toggle-visible', 'show or hide the overlay'], ['toggle-interact', 'click, type or sign in (Esc returns to your app)'], ['next', 'next video'], ['opacity-down', 'more see-through']]) {
+        const li = document.createElement('li');
+        li.innerHTML = '<kbd></kbd> <span></span>';
+        li.querySelector('kbd').textContent = key(id);
+        li.querySelector('span').textContent = what;
+        $('welcome-keys').append(li);
+      }
+      $('welcome').hidden = !welcome;
+      $('status').textContent = `GlassTab ${version}${update ? ` · update ${update} available in the tray menu` : ''}`;
+      $('problems').replaceChildren();
+    },
+    saved(problems) {
+      $('problems').replaceChildren(...problems.map((p) => Object.assign(document.createElement('div'), { textContent: p })));
+      $('status').textContent = problems.length ? 'Some changes need fixing' : 'Saved';
+    },
+  };
+
+  function collect() {
+    const hotkeys = {};
+    document.querySelectorAll('.keys').forEach((input) => { if (input.value) hotkeys[input.dataset.action] = input.value; });
+    return {
+      opacity: Number($('opacity').value) / 100,
+      volume: Number($('volume').value) / 100,
+      interactIdleSeconds: Number($('idle').value),
+      keepAudioWhenHidden: $('keep-audio').checked,
+      startWithWindows: $('startup').checked,
+      hotkeys,
+      customPresets: [...document.querySelectorAll('.site')].map((row) => ({
+        id: row.dataset.id,
+        name: row.querySelector('.site-name').value,
+        url: row.querySelector('.site-url').value.trim(),
+        portrait: row.querySelector('.site-portrait').checked,
+        mobile: row.querySelector('.site-mobile').checked,
+        navigation: row.querySelector('.site-nav').value,
+      })),
+    };
+  }
+
+  $('opacity').addEventListener('input', () => { showPercent($('opacity'), $('opacity-value')); markChanged(); });
+  $('volume').addEventListener('input', () => { showPercent($('volume'), $('volume-value')); markChanged(); });
+  document.querySelector('main').addEventListener('change', markChanged);
+  $('add-site').addEventListener('click', () => { $('sites').append(siteRow({})); markChanged(); });
+  $('welcome-done').addEventListener('click', () => { $('welcome').hidden = true; });
+  $('save').addEventListener('click', () => post('save:' + JSON.stringify(collect())));
+  $('close').addEventListener('click', () => post('close'));
+  post('ready');
+</script>
+</body>
+</html>
