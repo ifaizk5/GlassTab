@@ -1,0 +1,96 @@
+# GlassTab
+
+**Stop alt-tabbing.** GlassTab floats YouTube Shorts, TikTok, Reels, YouTube, Twitch, Kick or any website over your game, and you control it with hotkeys without ever leaving the game.
+
+- **Click-through by default:** your clicks go to the game, not the video.
+- **Hotkeys for everything:** next, pause, seek, volume and opacity.
+- **One key to vanish:** `Alt+X` hides it, pauses the video and suspends the page.
+- **Never touches the game:** no injection, no hooks, no memory reads; just a normal top-most window.
+- **Tiny:** about a 1 MB app, written in Rust on Microsoft Edge WebView2.
+
+Windows 10 (1809+) and 11, 64-bit. Early preview: expect rough edges.
+
+## Download
+
+Get the latest version from [Releases](https://github.com/ifaizk5/GlassTab/releases):
+
+- **`GlassTab-Setup-<version>.exe`** (recommended): installs for your user, no admin rights, and installs WebView2 if needed.
+- **`GlassTab-<version>-x64.exe`**: the app on its own; run it from anywhere. It needs the WebView2 runtime (built into Windows 11).
+
+The downloads are not code-signed yet, so Windows SmartScreen may show "Windows protected your PC". Choose **More info → Run anyway**.
+
+After it starts, the overlay appears at the right edge of the screen and a blue dot appears in the system tray. Left-click the dot to show or hide the overlay; right-click it for presets, settings and Quit.
+
+## Build from source
+
+Requires Rust with the MSVC toolchain and the WebView2 runtime.
+
+Double-click `run.bat`: it builds the app (the first time takes a few minutes), starts it and closes. Or run `cargo build --release` and start `target\release\glasstab.exe`.
+
+## Installer
+
+`installer\build-installer.bat` builds the app and writes `dist\GlassTab-Setup-<version>.exe` (needs Inno Setup 6: `winget install --id JRSoftware.InnoSetup --scope user`). The setup:
+
+- installs for the current user only, no admin rights, to `%LOCALAPPDATA%\Programs\GlassTab`;
+- adds a Start menu shortcut (desktop shortcut optional) and an Apps & features entry;
+- downloads and installs Microsoft Edge WebView2 if the PC lacks it;
+- asks you to quit a running GlassTab before installing or uninstalling;
+- on uninstall removes the "Start with Windows" entry and offers to delete settings and site sign-ins (default: keep).
+
+Bump the version in both `Cargo.toml` and `installer\glasstab.iss`. The setup is not code-signed yet, so Windows SmartScreen will warn on first run.
+
+## Hotkeys
+
+| Action | Default |
+| --- | --- |
+| Show / hide | `Alt+X` (press twice quickly to hide and mute) |
+| Interact mode (click, type, sign in) | `Alt+Z`; leave with `Alt+Z`, `Esc`, or 10 s idle |
+| Play / pause | `Alt+Space` |
+| Next / previous | `Alt+Down` / `Alt+Up` |
+| Seek ±10 s | `Alt+Right` / `Alt+Left` |
+| Volume up / down | `Alt+=` / `Alt+-` |
+| Mute | `Alt+M` |
+| Opacity up / down | `Alt+]` / `Alt+[` |
+| Next preset | `Alt+Q` |
+
+In Interact mode, Alt+drag moves the overlay and Alt+Shift+drag resizes it.
+
+## Modes
+
+- **Passive:** visible, click-through, never focused. The game keeps all input.
+- **Interact:** the overlay takes focus. Focus goes back to the game when you leave this mode.
+- **Hidden:** media is paused and the web view is suspended, so it uses almost no CPU.
+
+## Settings
+
+Settings live in `%APPDATA%\GlassTab\settings.json` (with `settings.bak.json` as a backup). To edit them, use **Edit settings** in the tray menu, then restart the app. Hotkeys use the `Alt+X` format. Custom sites go in `customPresets`:
+
+```json
+"customPresets": [
+  { "id": "wiki", "name": "Game wiki", "url": "https://example.com", "portrait": false, "navigation": "none" }
+]
+```
+
+`navigation` is `arrow-keys` (feeds), `youtube-player`, or `none`.
+
+Site sign-ins live in `%LOCALAPPDATA%\GlassTab\WebView2`, and errors are logged to `%LOCALAPPDATA%\GlassTab\glasstab.log`.
+
+## Code map
+
+| File | Purpose |
+| --- | --- |
+| `src/main.rs` | Event loop, modes, actions |
+| `src/win32.rs` | Window styles, focus, opacity, WebView2 suspend/mute, autostart |
+| `src/inject.js` | In-page media controls and Interact-mode gestures |
+| `src/settings.rs` | Settings with atomic save, backup and recovery (unit tested) |
+| `src/pages.rs` | Local loading and error pages (never a blank overlay) |
+| `src/presets.rs`, `src/actions.rs`, `src/tray.rs` | Presets, hotkey actions, tray menu |
+| `installer/` | Inno Setup script, icon and build script |
+
+## Not in this version yet
+
+Controller support, onboarding, auto-update, crash reporting, exclusive-fullscreen detection, re-asserting top-most when another window takes over, and an in-app settings UI.
+
+## License
+
+[MIT](LICENSE)
