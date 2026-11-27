@@ -4,7 +4,7 @@
 
 #define AppName "GlassTab"
 ; Keep in sync with Cargo.toml.
-#define AppVersion "0.1.0"
+#define AppVersion "0.1.1"
 #define AppExe "GlassTab.exe"
 #define WebView2Key "Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
 #define WebView2Bootstrapper "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
@@ -25,7 +25,7 @@ MinVersion=10.0.17763
 OutputDir=..\dist
 OutputBaseFilename=GlassTab-Setup-{#AppVersion}
 SetupIconFile=glasstab.ico
-UninstallDisplayIcon={app}\glasstab.ico
+UninstallDisplayIcon={app}\{#AppExe}
 UninstallDisplayName={#AppName}
 Compression=lzma2/ultra64
 SolidCompression=yes
@@ -40,11 +40,11 @@ Name: desktopicon; Description: "Create a desktop shortcut"; Flags: unchecked
 
 [Files]
 Source: "..\target\release\glasstab.exe"; DestDir: "{app}"; DestName: "{#AppExe}"; Flags: ignoreversion
-Source: "glasstab.ico"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"; IconFilename: "{app}\glasstab.ico"
-Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; IconFilename: "{app}\glasstab.ico"; Tasks: desktopicon
+; Shortcuts use the icon embedded in GlassTab.exe.
+Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "Launch GlassTab"; Flags: nowait postinstall skipifsilent

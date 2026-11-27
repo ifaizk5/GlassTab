@@ -5,10 +5,10 @@ use tray_icon::{
     Icon, TrayIcon, TrayIconBuilder,
 };
 
-use crate::{actions::Action, logfile, presets::Preset};
+use crate::{actions::Action, logfile, presets::Preset, win32};
 
-const ICON_SIZE: u32 = 32;
-const ICON_COLOR: [u8; 3] = [0x4a, 0x9e, 0xff];
+/// The app icon embedded by build.rs (glasstab.rc).
+const APP_ICON_RESOURCE: u16 = 1;
 
 /// What a tray menu click asks the app to do.
 pub enum TrayCommand {
@@ -76,7 +76,7 @@ impl Tray {
             .with_menu(Box::new(menu))
             .with_menu_on_left_click(false)
             .with_tooltip("GlassTab")
-            .with_icon(circle_icon()?)
+            .with_icon(tray_icon()?)
             .build()?;
 
         Ok(Self {
@@ -131,16 +131,9 @@ impl Tray {
     }
 }
 
-fn circle_icon() -> Result<Icon, tray_icon::BadIcon> {
-    let center = (ICON_SIZE as f64 - 1.0) / 2.0;
-    let radius = ICON_SIZE as f64 / 2.0 - 1.0;
-    let mut rgba = Vec::with_capacity((ICON_SIZE * ICON_SIZE * 4) as usize);
-    for y in 0..ICON_SIZE {
-        for x in 0..ICON_SIZE {
-            let distance = ((x as f64 - center).powi(2) + (y as f64 - center).powi(2)).sqrt();
-            let alpha = if distance <= radius { 255 } else { 0 };
-            rgba.extend_from_slice(&[ICON_COLOR[0], ICON_COLOR[1], ICON_COLOR[2], alpha]);
-        }
-    }
-    Icon::from_rgba(rgba, ICON_SIZE, ICON_SIZE)
+/// Loads the icon at the system's small-icon size, so Windows uses the hand-tuned
+/// 16/20/24 px image from the .ico instead of shrinking a large one.
+fn tray_icon() -> Result<Icon, tray_icon::BadIcon> {
+    let (width, height) = win32::small_icon_size();
+    Icon::from_resource(APP_ICON_RESOURCE, Some((width, height)))
 }

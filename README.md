@@ -1,3 +1,5 @@
+<p align="center"><img src="brand/png/banner-readme-1600x400.png" alt="GlassTab: never leave your game." width="800"></p>
+
 # GlassTab
 
 **Stop alt-tabbing.** GlassTab floats YouTube Shorts, TikTok, Reels, YouTube, Twitch, Kick or any website over your game, and you control it with hotkeys without ever leaving the game.
@@ -86,6 +88,8 @@ Site sign-ins live in `%LOCALAPPDATA%\GlassTab\WebView2`, and errors are logged 
 | `src/pages.rs` | Local loading and error pages (never a blank overlay) |
 | `src/presets.rs`, `src/actions.rs`, `src/tray.rs` | Presets, hotkey actions, tray menu |
 | `installer/` | Inno Setup script, icon and build script |
+| `brand/` | Logo kit: every variation generated from one geometry ([guide](brand/README.md)) |
+| `assets/`, `glasstab.rc`, `build.rs` | App icon embedded in the exe (also used by the tray) |
 
 ## Not in this version yet
 

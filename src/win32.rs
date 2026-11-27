@@ -24,7 +24,7 @@ use windows::{
             Threading::CreateMutexW,
         },
         UI::WindowsAndMessaging::{
-            GetForegroundWindow, GetWindowLongPtrW, MessageBoxW, SetForegroundWindow,
+            GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW, MessageBoxW, SM_CXSMICON, SM_CYSMICON, SetForegroundWindow,
             SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE,
             HWND_TOPMOST, LWA_ALPHA, MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MB_TOPMOST, SWP_NOACTIVATE,
             SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, WINDOW_EX_STYLE, WS_EX_LAYERED,
@@ -79,6 +79,11 @@ pub fn hide(hwnd: HWND) {
     unsafe {
         let _was_visible = ShowWindow(hwnd, SW_HIDE);
     }
+}
+
+/// The size Windows uses for small icons (the tray) at the current display scale.
+pub fn small_icon_size() -> (u32, u32) {
+    unsafe { (GetSystemMetrics(SM_CXSMICON) as u32, GetSystemMetrics(SM_CYSMICON) as u32) }
 }
 
 pub fn foreground_window() -> HWND {
