@@ -1,0 +1,90 @@
+name: Release
+
+# Push a tag like v0.2.1 to build and publish a release.
+# Run it by hand (Actions > Release > Run workflow) for a dry run: it builds the
+# installer and exe and attaches them to the run, but publishes nothing.
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check versions match
+        id: version
+        run: |
+          $cargo = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          $installer = (Select-String -Path installer/glasstab.iss -Pattern '#define AppVersion "(.+)"').Matches[0].Groups[1].Value
+          if ($cargo -ne $installer) { throw "Cargo.toml says $cargo but installer/glasstab.iss says $installer." }
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$cargo") {
+            throw "Tag $env:GITHUB_REF_NAME does not match version $cargo in Cargo.toml."
+          }
+          "number=$cargo" >> $env:GITHUB_OUTPUT
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Install Inno Setup
+        run: choco install innosetup --no-progress -y
+
+      - name: Package
+        run: |
+          $version = '${{ steps.version.outputs.number }}'
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q installer/glasstab.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with exit code $LASTEXITCODE." }
+          Copy-Item target/release/glasstab.exe "dist/GlassTab-$version-x64.exe"
+
+      # The in-app updater only installs a setup whose "<sha256>  <file name>" line
+      # appears in the release notes, so the notes always get this block.
+      - name: Checksums
+        run: |
+          Get-ChildItem dist/*.exe | ForEach-Object {
+            '{0}  {1}' -f (Get-FileHash $_ -Algorithm SHA256).Hash.ToLower(), $_.Name
+          } | Set-Content dist/checksums.txt
+          Get-Content dist/checksums.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GlassTab-${{ steps.version.outputs.number }}
+          path: |
+            dist/*.exe
+            dist/checksums.txt
+
+      - name: Publish release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $fence = '```'
+          $checksums = "## Checksums (SHA-256)`n`n$fence`n$((Get-Content dist/checksums.txt) -join "`n")`n$fence"
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            # A release written by hand already exists: attach the files and add the checksums.
+            gh release upload $tag (Get-ChildItem dist/*.exe).FullName --clobber
+            $notes = gh release view $tag --json body --jq .body
+            $setupLine = (Get-Content dist/checksums.txt | Select-String 'GlassTab-Setup-').Line
+            if (-not $notes.Contains($setupLine)) {
+              gh release edit $tag --notes "$notes`n`n$checksums"
+            }
+          } else {
+            gh release create $tag (Get-ChildItem dist/*.exe).FullName --title "GlassTab $tag" --notes $checksums --generate-notes --verify-tag
+          }
+          if ($LASTEXITCODE -ne 0) { throw "Publishing the release failed." }

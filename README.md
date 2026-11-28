@@ -2,6 +2,8 @@
 
 # GlassTab
 
+[![CI](https://github.com/ifaizk5/GlassTab/actions/workflows/ci.yml/badge.svg)](https://github.com/ifaizk5/GlassTab/actions/workflows/ci.yml)
+
 **Stop alt-tabbing.** GlassTab floats YouTube Shorts, TikTok, Reels, YouTube, Twitch, Kick or any website over your game, and you control it with hotkeys without ever leaving the game.
 
 - **Click-through by default:** your clicks go to the game, not the video.
@@ -39,7 +41,14 @@ Double-click `run.bat`: it builds the app (the first time takes a few minutes), 
 - asks you to quit a running GlassTab before installing or uninstalling;
 - on uninstall removes the "Start with Windows" entry and offers to delete settings and site sign-ins (default: keep).
 
-Bump the version in both `Cargo.toml` and `installer\glasstab.iss`. The setup is not code-signed yet, so Windows SmartScreen will warn on first run.
+The setup is not code-signed yet, so Windows SmartScreen will warn on first run.
+
+## Releasing
+
+1. Set the new version in both `Cargo.toml` and `installer\glasstab.iss` and commit.
+2. Push a matching tag, e.g. `git tag v0.2.1` then `git push origin v0.2.1`.
+
+The [Release workflow](.github/workflows/release.yml) checks the versions match, runs the tests, builds the exe and installer, and publishes the GitHub release with SHA-256 checksums in the notes (the in-app updater requires them). To write the notes yourself, create a draft release for the tag first; the workflow adds the files and checksums to it. Running the workflow by hand from the Actions tab is a dry run: it builds everything and attaches the files to the run without publishing.
 
 ## Hotkeys
 
