@@ -4,7 +4,7 @@
 
 #define AppName "GlassTab"
 ; Keep in sync with Cargo.toml.
-#define AppVersion "0.2.0"
+#define AppVersion "0.2.1"
 #define AppExe "GlassTab.exe"
 #define WebView2Key "Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
 #define WebView2Bootstrapper "https://go.microsoft.com/fwlink/p/?LinkId=2124703"

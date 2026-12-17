@@ -1,6 +1,6 @@
 [package]
 name = "glasstab"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 description = "Float YouTube Shorts, TikTok, Reels and any website over your game, controlled by hotkeys."
 license = "MIT"
