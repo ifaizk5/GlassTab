@@ -3,6 +3,10 @@ name: Release
 # Push a tag like v0.2.1 to build and publish a release.
 # Run it by hand (Actions > Release > Run workflow) for a dry run: it builds the
 # installer and exe and attaches them to the run, but publishes nothing.
+#
+# Signing is skipped until the repository has the variable SIGNPATH_ORGANIZATION_ID
+# and the secret SIGNPATH_API_TOKEN. After that, the app and then the setup containing
+# it are signed by SignPath, and the run waits for each request to be approved there.
 on:
   push:
     tags: ["v*.*.*"]
@@ -10,10 +14,15 @@ on:
 
 permissions:
   contents: write
+  actions: read
 
 jobs:
   release:
     runs-on: windows-latest
+    env:
+      SIGNING: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
+      SIGNING_POLICY: ${{ github.ref_type == 'tag' && 'release-signing' || 'test-signing' }}
+      APPROVAL_TIMEOUT_SECONDS: 7200
     defaults:
       run:
         shell: pwsh
@@ -22,7 +31,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - uses: Swatinem/rust-cache@v2
+      # No build cache here: released and signed files are built from source only.
 
       - name: Check versions match
         id: version
@@ -41,6 +50,32 @@ jobs:
       - name: Build
         run: cargo build --release --locked
 
+      - name: Upload the unsigned app
+        id: unsigned-app
+        if: env.SIGNING == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-app
+          path: target/release/glasstab.exe
+
+      - name: Sign the app
+        if: env.SIGNING == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: GlassTab
+          signing-policy-slug: ${{ env.SIGNING_POLICY }}
+          github-artifact-id: ${{ steps.unsigned-app.outputs.artifact-id }}
+          wait-for-completion-timeout-in-seconds: ${{ env.APPROVAL_TIMEOUT_SECONDS }}
+          output-artifact-directory: signed
+          parameters: |
+            version: "${{ steps.version.outputs.number }}"
+
+      - name: Use the signed app
+        if: env.SIGNING == 'true'
+        run: Copy-Item signed/glasstab.exe target/release/glasstab.exe -Force
+
       - name: Install Inno Setup
         run: choco install innosetup --no-progress -y
 
@@ -50,6 +85,42 @@ jobs:
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q installer/glasstab.iss
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with exit code $LASTEXITCODE." }
           Copy-Item target/release/glasstab.exe "dist/GlassTab-$version-x64.exe"
+
+      - name: Upload the unsigned setup
+        id: unsigned-setup
+        if: env.SIGNING == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-setup
+          path: dist/GlassTab-Setup-*.exe
+
+      - name: Sign the setup
+        if: env.SIGNING == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: GlassTab
+          signing-policy-slug: ${{ env.SIGNING_POLICY }}
+          github-artifact-id: ${{ steps.unsigned-setup.outputs.artifact-id }}
+          wait-for-completion-timeout-in-seconds: ${{ env.APPROVAL_TIMEOUT_SECONDS }}
+          output-artifact-directory: signed
+          parameters: |
+            version: "${{ steps.version.outputs.number }}"
+
+      - name: Use the signed setup
+        if: env.SIGNING == 'true'
+        run: Copy-Item signed/GlassTab-Setup-*.exe dist/ -Force
+
+      # Test certificates are not trusted by Windows, so only releases are checked.
+      - name: Check signatures
+        if: env.SIGNING == 'true' && github.ref_type == 'tag'
+        run: |
+          foreach ($file in Get-ChildItem dist/*.exe) {
+            $signature = Get-AuthenticodeSignature $file
+            if ($signature.Status -ne 'Valid') { throw "$($file.Name): signature is $($signature.Status)." }
+            "$($file.Name): signed by $($signature.SignerCertificate.Subject)"
+          }
 
       # The in-app updater only installs a setup whose "<sha256>  <file name>" line
       # appears in the release notes, so the notes always get this block.

@@ -21,7 +21,9 @@ Get the latest version from [Releases](https://github.com/ifaizk5/GlassTab/relea
 - **`GlassTab-Setup-<version>.exe`** (recommended): installs for your user, no admin rights, and installs WebView2 if needed.
 - **`GlassTab-<version>-x64.exe`**: the app on its own; run it from anywhere. It needs the WebView2 runtime (built into Windows 11).
 
-The downloads are not code-signed yet, so Windows SmartScreen may show "Windows protected your PC". Choose **More info → Run anyway**.
+The downloads are not code-signed yet, so Windows SmartScreen may show "Windows protected your PC". Choose **More info → Run anyway**. See the [code signing policy](#code-signing-policy).
+
+To remove GlassTab, uninstall it from Windows **Settings → Apps**. If you use the app on its own, quit it and delete the file.
 
 After it starts, the overlay appears at the right edge of the screen and a blue dot appears in the system tray. Left-click the dot to show or hide the overlay; right-click it for presets, settings and Quit.
 
@@ -41,14 +43,14 @@ Double-click `run.bat`: it builds the app (the first time takes a few minutes), 
 - asks you to quit a running GlassTab before installing or uninstalling;
 - on uninstall removes the "Start with Windows" entry and offers to delete settings and site sign-ins (default: keep).
 
-The setup is not code-signed yet, so Windows SmartScreen will warn on first run.
-
 ## Releasing
 
 1. Set the new version in both `Cargo.toml` and `installer\glasstab.iss` and commit.
 2. Push a matching tag, e.g. `git tag v0.2.1` then `git push origin v0.2.1`.
 
 The [Release workflow](.github/workflows/release.yml) checks the versions match, runs the tests, builds the exe and installer, and publishes the GitHub release with SHA-256 checksums in the notes (the in-app updater requires them). To write the notes yourself, create a draft release for the tag first; the workflow adds the files and checksums to it. Running the workflow by hand from the Actions tab is a dry run: it builds everything and attaches the files to the run without publishing.
+
+Once SignPath is set up (repository variable `SIGNPATH_ORGANIZATION_ID` and secret `SIGNPATH_API_TOKEN`), the workflow also signs the app and the setup, and waits up to two hours for each signing request to be approved in SignPath. The SignPath project uses the slug `GlassTab`, the policies `test-signing` (dry runs) and `release-signing` (tags), and [this artifact configuration](installer/signpath/artifact-configuration.xml).
 
 ## Hotkeys
 
@@ -80,7 +82,7 @@ Settings are stored in `%APPDATA%\GlassTab\settings.json` (with `settings.bak.js
 
 ## Updates and crash reports
 
-- **Updates:** GlassTab checks GitHub Releases at start-up and once a day. When a newer version exists, the tray menu shows **Install update**; choosing it downloads the setup, checks it against the SHA-256 published in the release notes, installs it silently and restarts GlassTab. Releases must list `<sha256>  GlassTab-Setup-<version>.exe` in their notes.
+- **Updates:** GlassTab checks GitHub Releases at start-up and once a day. You can turn this off in Settings. When a newer version exists, the tray menu shows **Install update**; choosing it downloads the setup, checks it against the SHA-256 published in the release notes, installs it silently and restarts GlassTab. Releases must list `<sha256>  GlassTab-Setup-<version>.exe` in their notes.
 - **Crash reports:** a crash writes a report to `%LOCALAPPDATA%\GlassTab\crash-report.txt`. On the next start GlassTab offers to open a pre-filled GitHub issue; nothing is sent unless you submit it.
 
 ## Code map
@@ -103,6 +105,18 @@ Settings are stored in `%APPDATA%\GlassTab\settings.json` (with `settings.bak.js
 ## Not in this version yet
 
 Controller support, exclusive-fullscreen detection, hiding from screen capture and per-game layouts.
+
+## Code signing policy
+
+GlassTab is applying for free code signing; releases so far are **not signed**. Once it is accepted, this applies to every signed release:
+
+> Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org)
+
+- **Committers and reviewers:** [ifaizk5](https://github.com/ifaizk5)
+- **Approvers:** [ifaizk5](https://github.com/ifaizk5)
+- **Privacy policy:** [PRIVACY.md](PRIVACY.md)
+
+Only files built from this repository by its [Release workflow](.github/workflows/release.yml) are signed, changes from other contributors are reviewed first, and every signing request is approved by hand.
 
 ## License
 

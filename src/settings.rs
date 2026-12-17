@@ -37,6 +37,7 @@ pub struct Settings {
     pub interact_idle_seconds: u64,
     pub keep_audio_when_hidden: bool,
     pub start_with_windows: bool,
+    pub check_for_updates: bool,
     pub hotkeys: BTreeMap<Action, String>,
 }
 
@@ -51,6 +52,7 @@ impl Default for Settings {
             interact_idle_seconds: 10,
             keep_audio_when_hidden: false,
             start_with_windows: false,
+            check_for_updates: true,
             hotkeys: default_bindings()
                 .into_iter()
                 .map(|(action, keys)| (action, keys.to_string()))
@@ -85,6 +87,7 @@ impl Settings {
             interact_idle_seconds: self.interact_idle_seconds,
             keep_audio_when_hidden: self.keep_audio_when_hidden,
             start_with_windows: self.start_with_windows,
+            check_for_updates: self.check_for_updates,
             hotkeys: self.hotkeys.clone(),
             custom_presets: self.custom_presets.clone(),
         }
@@ -102,6 +105,7 @@ impl Settings {
         self.interact_idle_seconds = edit.interact_idle_seconds;
         self.keep_audio_when_hidden = edit.keep_audio_when_hidden;
         self.start_with_windows = edit.start_with_windows;
+        self.check_for_updates = edit.check_for_updates;
         self.hotkeys = edit.hotkeys;
         self.custom_presets = with_unique_ids(edit.custom_presets);
         Ok(())
@@ -117,6 +121,7 @@ pub struct Editable {
     pub interact_idle_seconds: u64,
     pub keep_audio_when_hidden: bool,
     pub start_with_windows: bool,
+    pub check_for_updates: bool,
     pub hotkeys: BTreeMap<Action, String>,
     pub custom_presets: Vec<Preset>,
 }
@@ -338,9 +343,11 @@ mod tests {
         let mut settings = Settings::default();
         let mut edit = settings.editable();
         edit.opacity = 0.5;
+        edit.check_for_updates = false;
         edit.custom_presets = vec![custom_site("", " Wiki ", "https://example.com")];
         settings.apply(edit).unwrap();
         assert_eq!(settings.opacity, 0.5);
+        assert!(!settings.check_for_updates);
         assert_eq!((settings.custom_presets[0].id.as_str(), settings.custom_presets[0].name.as_str()), ("custom-1", "Wiki"));
     }
 

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Paste into the SignPath project as its default artifact configuration.
+     It signs the one GlassTab exe (app or setup) in the uploaded zip, and refuses
+     a file whose product name or version is not the one being released. -->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file>
+    <pe-file path="GlassTab*.exe" product-name="GlassTab" product-version="${version}">
+      <authenticode-sign description="GlassTab" description-url="https://github.com/ifaizk5/GlassTab" />
+    </pe-file>
+  </zip-file>
+</artifact-configuration>

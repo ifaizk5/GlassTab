@@ -30,6 +30,8 @@ UninstallDisplayName={#AppName}
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
+; Shown before installing: what GlassTab connects to, and the WebView2 install.
+InfoBeforeFile=..\PRIVACY.md
 ; Matches the app's single-instance mutex, so setup asks the user to quit a running GlassTab.
 AppMutex=GlassTab.SingleInstance
 CloseApplications=yes

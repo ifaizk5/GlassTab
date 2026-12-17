@@ -18,7 +18,10 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     rc::Rc,
-    sync::Arc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -103,6 +106,8 @@ struct App {
     proxy: EventLoopProxy<UserEvent>,
     default_user_agent: String,
     available_update: Option<Release>,
+    /// Shared with the update thread, so switching checks off takes effect at once.
+    check_for_updates: Arc<AtomicBool>,
     settings: Settings,
     settings_file: SettingsFile,
     mode: Mode,
@@ -202,6 +207,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         proxy: event_loop.create_proxy(),
         default_user_agent,
         available_update: None,
+        check_for_updates: Arc::new(AtomicBool::new(settings.check_for_updates)),
         settings,
         settings_file,
         mode: Mode::Hidden,
@@ -222,7 +228,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         app.save_settings();
         app.open_settings(&event_loop);
     }
-    watch_for_updates(event_loop.create_proxy());
+    watch_for_updates(event_loop.create_proxy(), Arc::clone(&app.check_for_updates));
 
     event_loop.run(move |event, target, control_flow| app.handle(event, target, control_flow));
 }
@@ -238,16 +244,18 @@ fn offer_to_report_previous_crash(local_dir: &Path) {
     }
 }
 
-/// Checks GitHub once a day; stops after finding a newer release.
-fn watch_for_updates(proxy: EventLoopProxy<UserEvent>) {
+/// Checks GitHub once a day while `enabled`; stops after finding a newer release.
+fn watch_for_updates(proxy: EventLoopProxy<UserEvent>, enabled: Arc<AtomicBool>) {
     thread::spawn(move || loop {
-        match updater::check() {
-            Ok(Some(release)) => {
-                let _ = proxy.send_event(UserEvent::UpdateAvailable(release));
-                return;
+        if enabled.load(Ordering::Relaxed) {
+            match updater::check() {
+                Ok(Some(release)) => {
+                    let _ = proxy.send_event(UserEvent::UpdateAvailable(release));
+                    return;
+                }
+                Ok(None) => {}
+                Err(error) => logfile::write(&format!("Update check failed: {error}")),
             }
-            Ok(None) => {}
-            Err(error) => logfile::write(&format!("Update check failed: {error}")),
         }
         thread::sleep(UPDATE_CHECK_INTERVAL);
     });
@@ -785,6 +793,7 @@ impl App {
             }
             self.tray.show_start_with_windows(self.settings.start_with_windows);
         }
+        self.check_for_updates.store(self.settings.check_for_updates, Ordering::Relaxed);
         if self.settings.opacity != before.opacity {
             if let Err(error) = win32::set_opacity(self.hwnd, self.settings.opacity) {
                 problems.push(format!("Opacity: {error}"));

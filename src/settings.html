@@ -62,6 +62,8 @@
   <div class="row"><label for="keep-audio">Keep audio when hidden<small>Otherwise hiding pauses the video.</small></label>
     <input type="checkbox" id="keep-audio"></div>
   <div class="row"><label for="startup">Start with Windows</label><input type="checkbox" id="startup"></div>
+  <div class="row"><label for="updates">Check for updates<small>Asks GitHub once a day. Nothing is installed until you choose to.</small></label>
+    <input type="checkbox" id="updates"></div>
 
   <h2>Hotkeys</h2>
   <p style="color:var(--text-3);font-size:14px">Click a shortcut, then press the new keys. Include Ctrl, Alt, Shift or Win.</p>
@@ -154,6 +156,7 @@
       $('idle').value = settings.interactIdleSeconds;
       $('keep-audio').checked = settings.keepAudioWhenHidden;
       $('startup').checked = settings.startWithWindows;
+      $('updates').checked = settings.checkForUpdates;
       $('hotkeys').replaceChildren(...actions.map((a) => hotkeyRow(a, settings.hotkeys[a.id])));
       $('sites').replaceChildren(...settings.customPresets.map(siteRow));
       const key = (id) => settings.hotkeys[id] ?? 'not set';
@@ -184,6 +187,7 @@
       interactIdleSeconds: Number($('idle').value),
       keepAudioWhenHidden: $('keep-audio').checked,
       startWithWindows: $('startup').checked,
+      checkForUpdates: $('updates').checked,
       hotkeys,
       customPresets: [...document.querySelectorAll('.site')].map((row) => ({
         id: row.dataset.id,
